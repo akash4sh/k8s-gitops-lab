@@ -1,0 +1,157 @@
+name: Build and publish DevOps Hub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'application/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: devops-hub-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEPLOYMENT_MANIFEST: k8s/02-deployment.yaml
+
+    steps:
+      - name: Check out the source commit
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: application/package-lock.json
+
+      - name: Check the frontend
+        working-directory: application
+        run: |
+          npm ci
+          npm test --if-present
+          npm run build
+
+      - name: Set the image reference
+        id: image
+        shell: bash
+        run: |
+          tag="${GITHUB_SHA:0:12}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/devops-hub:$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Check for an existing image
+        id: existing
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        shell: bash
+        run: |
+          if output=$(docker buildx imagetools inspect "$IMAGE" 2>&1); then
+            docker pull --platform linux/amd64 "$IMAGE"
+            revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")
+            if [[ "$revision" != "$GITHUB_SHA" ]]; then
+              echo "::error::The image tag already exists with a different or missing source revision."
+              exit 1
+            fi
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+            echo "Reusing the image already published for this commit."
+          elif [[ "$output" == *"manifest unknown"* || "$output" == *"not found"* || "$output" == *"denied: denied"* ]]; then
+            # GHCR can deny a pull before the package has been created.
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$output" >&2
+            exit 1
+          fi
+
+      - name: Build and publish the image
+        if: steps.existing.outputs.reuse == 'false'
+        uses: docker/build-push-action@v7
+        with:
+          context: ./application
+          file: ./application/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image.outputs.ref }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Commit and push the new image reference
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3; do
+            git fetch origin main
+            tip=$(git rev-parse FETCH_HEAD)
+
+            # Skip a stale build while allowing unrelated changes on main.
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" "$tip" ||
+               ! git diff --quiet "$GITHUB_SHA" "$tip" -- application/; then
+              echo "Main has moved to different application source. Skipping the manifest update."
+              exit 0
+            fi
+
+            git checkout --detach "$tip"
+            python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          manifest = Path(os.environ["DEPLOYMENT_MANIFEST"])
+          pattern = rb"(?m)(^([ ]*)- name: devops-hub\n\2  image: )([^\s#]+)"
+          updated, count = re.subn(
+              pattern,
+              lambda match: match[1] + os.environ["IMAGE"].encode("ascii"),
+              manifest.read_bytes(),
+          )
+          if count != 1:
+              raise SystemExit("Expected exactly one devops-hub container image in the deployment.")
+          manifest.write_bytes(updated)
+          PY
+
+            if git diff --quiet -- "$DEPLOYMENT_MANIFEST"; then
+              echo "The deployment already uses this image."
+              exit 0
+            fi
+
+            git add -- "$DEPLOYMENT_MANIFEST"
+            git commit -m "chore(gitops): update DevOps Hub image to $IMAGE_TAG"
+            if git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+
+            git fetch origin main
+            if [[ "$(git rev-parse FETCH_HEAD)" == "$tip" ]]; then
+              echo "::error::Unable to push to main. Check the repository rules and workflow token permissions."
+              exit 1
+            fi
+          done
+
+          echo "::error::Main advanced during all three attempts to update the deployment."
+          exit 1

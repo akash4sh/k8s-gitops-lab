@@ -1,0 +1,30 @@
+# Local environment variables
+.env
+.env.*
+!.env.example
+.envrc.local
+
+# Local Kubernetes and registry credentials
+.kube/
+kubeconfig
+kubeconfig.yaml
+kubeconfig.yml
+kubeconfig.local*
+.docker/
+.dockerconfigjson
+
+# Local Kubernetes Secret manifests
+secrets/
+secret.yaml
+secret.yml
+*.secret.yaml
+*.secret.yml
+ghcr-pull-secret.yaml
+ghcr-pull-secret.yml
+
+# Local cloud credentials and private keys
+.aws/
+*.key
+*.pem
+*.p12
+*.pfx
