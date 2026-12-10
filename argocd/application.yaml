@@ -9,7 +9,7 @@ spec:
   source:
     repoURL: https://github.com/akash4sh/k8s-gitops-lab.git
     targetRevision: main
-    path: kubernetes
+    path: k8s
 
   destination:
     server: https://kubernetes.default.svc
