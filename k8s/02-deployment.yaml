@@ -19,7 +19,7 @@ spec:
         - name: ghcr-pull-secret
       containers:
         - name: devops-hub
-          image: ghcr.io/akash4sh/devops-hub:b01ea79cc9ff
+          image: ghcr.io/akash4sh/devops-hub:fd4d118fb7ef
           ports:
             - name: http
               containerPort: 8080
