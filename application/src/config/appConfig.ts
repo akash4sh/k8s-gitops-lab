@@ -5,5 +5,5 @@ export const appConfig = {
   environment: 'Development',
   deploymentPlatform: 'Kubernetes',
   gitOpsTool: 'Argo CD',
-  deploymentMessage: 'Welcome to DevOps Hub!☸️',
+  deploymentMessage: 'Welcome to DevOps Hub!!!',
 };
